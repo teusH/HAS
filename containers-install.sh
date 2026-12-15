@@ -26,7 +26,7 @@
 #   language governing rights and limitations under the RPL.
 
 # Alternative containers? Use Google to find standard docker container installation details.
-VERSION=$(echo  '$Revision: 5.8 $ $Date: 2026/11/24 15:05:50 $' | awk '{ printf("V%s_%s", $2,$5);}')
+VERSION=$(echo  '$Revision: 5.11 $ $Date: 2026/12/15 21:59:25 $' | awk '{ printf("V%s_%s", $2,$5);}')
 #
 #if [ -n "${_Dbg_DEBUGGER_LEVEL}" ] ; then echo "BASH DEBUG MODE" 1>&2 ; fi
 SCRIPT=$(basename $0)
@@ -584,7 +584,7 @@ function APT::install() {
         fi
     done
     APTS="${APTS/% /}" ; [ -z "$APTS" ] && MESSAGE INFO "Nothing to install." && return 0
-    UPGRADABLE && UPDATE_SYSTEM              # upgrade OS system if needed
+    APT::UPGRADABLE && UPDATE_SYSTEM              # upgrade OS system if needed
     MESSAGE NOTICE "Installing OS (${APTS// /, }) packages.\nCan take a while..."
     BAR::START "OS install" $(( ${cnt} * 60 )) OS
     for SRVR in $APTS
@@ -719,13 +719,133 @@ function APT::show() {
     return $?
 }
 
+# more container info:
+# https://docs.docker.com/engine/network/
+# https://www.avonture.be/blog/docker-network-and-extra-hosts/
+
+# interact with user for a selection from options (args), resturn option (string) selected.
+# example: SELECTED=$(SELECT::item one two three four)
+function SELECT::item() {
+    local P=${1} ; shift ; local I REPLY ITEMS=($@)
+    PS3="$(tput bold)To select one, type the number. Type <cntrl>d for none:$(tput sgr0) "
+    MESSAGE WARN "Found ${#ITEMS[@]} hosts servicing on ${P/1883/MQTT}."
+    select I in $@
+    do
+       echo -n $(tput cuu1)$(tput el) 1>&2
+       case $REPLY in
+       [1-9]*)
+           if (( $REPLY <= ${#ITEMS[@]} ))
+           then break
+           else MESSAGE WARN  "Invalid selection number. If none type <cntrl>d"
+           fi
+       ;;
+       esac
+    done
+    [ -z "$I" ] && return 1
+    echo "$I"
+}
+
+# Will install nmap which may be not longer needed after the script
+# Command takes about 20 seconds.
+# example: HOSTS=$(SEARCH::service $PORT)   # no args: check for an active port service
+function SEARCH::service() {
+    local PORT=${1:-1883} NET=${2} HOST HOSTS MyNAME=$(hostname)
+    if ! which nmap &>/dev/null             # routine depends on nmap
+    then
+        if ! ${SUDO:-sudo} apt install -y -qq nmap &>/dev/null
+        then
+            MESSAGE WARN "nmap Installation failed. Port service search failed."
+            echo "localhost.internal"
+            return 1
+        fi
+        MESSAGE INFO "Installed OS system function nmap."
+        LOGGER NOTICE "Added OS network command nmap to the system."
+    fi
+    if [ -z "$2" ]
+    then                                    # use gateway IP V4 network for scanning
+        NET=$(route -4 -n | awk '/^0.0.0.0/{ print $2 ; }')
+        [ -n "$NET" ] && NET="${NET}-254"
+    fi
+    # exclude this host by name as the name may change in time
+    # include localhost                     # ToDo: check also IP V6
+    MESSAGE NOTICE "Search local netwerk $NET for host(s) servicing on port ${PORT/1883/MQTT}."
+    local PRT
+    for PRT in ${SERVICES[mqtt,PORT]:-1883}
+    do
+        HOSTS+=$(nmap -pT:${PRT/MQTT/1883} -oG - --open --noninteractive ${NET} localhost | \
+              awk '/[1-9][0-9]*.open.tcp./{
+                   gsub("[()]","",$3); # gsub("\\..*","",$3);
+                   printf("%s\n", $3); }' | \
+              grep -v "^${MyNAME/.*/}")      # exclude this host hostname[.domain]
+    done
+    if [ -z "$(tty)" ]
+    then                                     # automatic modus script, no interaction
+        ! echo  "$HOSTS" | grep -q "localhost" && return 1
+        echo localhost ; return 0
+    fi
+    local ALIAS SELECT=" "
+    for HOST in ${HOSTS}                     # check host container connectability
+    do
+        # get host alias for container
+        if DOCKER::Port ${PORT/MQTT/1883} ALIAS $HOST
+        then                                 # add if new host found
+            [ -n "${SELECT/* ${ALIAS} */}" ] && SELECT=" ${ALIAS} ${SELECT}"
+        fi
+    done
+    if (( $(wc -w <<<"$SELECT" ) > 1 ))
+    then                                     # interact to get a likely one
+        SELECT=$(SELECT::item "${PORT}" ${SELECT})
+    fi
+    [ -z "${SELECT}" ] && \
+       MESSAGE WARN "No host with service on port ${PORT} found!" && \
+       return 1
+    [ -z "${SELECT/*localhost*/}" ] && \
+       MESSAGE INFO "Add docker run option: --add-host=${SELECT}:host-gateway"
+    MESSAGE NOTICE "Use configuration for ${PORT/1883/MQTT} service: host ${SELECT/localhost/localhost.internal} and port ${PORT/MQTT/1883}." 
+    echo "${SELECT}"
+}
+
+# check if port of a host can be connected to and is in listening modus
+# from docker container e.g. mosquitto service running on the (same) host.
+# returns (changed) host name to be used by a container.
+# For localhost use localhost.internal add: --add-host host.docker.internal:host-gateway
+# Use localhost as name for this host
+# Function usage: DOCKER::Port $PORT NAME $HOST       # scan host for active port PORT
+function DOCKER::Port() {
+    local port=${1:-1883} hostvar=${2:-name} ; shift ; shift
+    local name
+    printf -v $hostvar "%s" ""                        # clear variable
+    #function Internal() {                            # depricated
+    #   local AddHost=""
+    #   #! which docker &>/dev/null && return 0       # docker not installed yet
+    #   [ -z "${1/%*.internal/}" ] && AddHost="--add-host=${1/.internal/.internal:host-gateway}"
+    #   # side effect: installs docker image 'alpine'
+    #   ${SUDO}docker run -i --rm $AddHost alpine nc -w 10 -z $1 $port &>/dev/null
+    #   return $?
+    #}
+    # search and check port of DNS host external to docker is in listening modus
+    local MyNAME=$(hostname) ; MyName=${MYName/.*/}
+    for name in $@ localhost ${MyNAME}                # localhost has priority on hostname
+    do
+       name=${name/.*/}                               # allow only local host names
+       [ "$name" = "${MyNAME/.*/}" ] && name=localhost  # alias host name for this host
+       if nc -w 10 -z $name $port &>/dev/null         # -z: do not exchange data
+       then break
+       else name=""
+       fi
+    done
+    [ -z "$name" ] && return 1
+    printf -v $hostvar "%s" $name
+    return 0
+}
+
 # check if system needs to be updated. Update if last update was older as a week ago
-UPGRADE_CNT=                                 # nr of upgradable packages. Dlft: undefined
-function UPGRADABLE() {
-   local CNT="$UPGRADE_CNT" fake=${1:-fake}
-   [ -z "${UPGRADE_CNT}" ] && MESSAGE STATE "Checking OS system for updates"
-   [ -n "${2}" ] && UPGRADE_CNT=""           # reset count
-   if [ -z "$UPGRADE_CNT" ]
+APT_UPGRADE_CNT=                             # nr of upgradable packages. Dlft: undefined
+function APT::UPGRADABLE() {
+   local CNT="$APT_UPGRADE_CNT" fake=${1:-fake}
+   [ -z "${APT_UPGRADE_CNT}" ] && MESSAGE STATE "Checking OS system for updates"
+   [ -n "${2}" ] && APT_UPGRADE_CNT=""       # reset count
+   if [ -z "$APT_UPGRADE_CNT" ]
    then
        [ -n "${2}" ] && MESSAGE INFO "Checking OS system for remaining updates"
        if ! sudo true || ! sudo --validate 
@@ -751,11 +871,8 @@ function UPGRADABLE() {
        (( "${CNT/*:/}" > 0 )) && INSTALLED[kept]="OS system packages kept back: ${CNT/*:/}."
        rm -f ${TMP_DIR}/upgrades
    fi
-   printf -v ${fake} "%s" ${CNT} ; UPGRADE_CNT="${CNT}"
-   if (( ${CNT/:*/} == 0 ))
-   then
-        return 1
-   fi
+   printf -v ${fake} "%s" ${CNT} ; APT_UPGRADE_CNT="${CNT}"
+   (( ${CNT/:*/} == 0 )) && return 1
    return 0
 }
 
@@ -786,13 +903,13 @@ function UPDATE_SYSTEM() {
        # nr: #upgraded:#installed:#removable:#kept back
        case ${1,,} in
        full-upgrade)
-           UPGRADABLE nr reset >/dev/null ; mysecs=$(( (${nr/:*/}*7)*155/100 ))
+           APT::UPGRADABLE nr reset >/dev/null ; mysecs=$(( (${nr/:*/}*7)*155/100 ))
            ;;
        upgrade)
-           UPGRADABLE nr ; mysecs=$(( (${nr/:*/})*220/100 ))
+           APT::UPGRADABLE nr ; mysecs=$(( (${nr/:*/})*220/100 ))
            ;;
        autoremove)
-           UPGRADABLE nr
+           APT::UPGRADABLE nr
            mysecs=${nr/#[+(0-9)]:[+(0-9)]:/} ; mysecs=$(( (${mysecs/:*/})*115/100 ))
            ;;
        *) return 1                           # type not supported
@@ -810,7 +927,7 @@ function UPDATE_SYSTEM() {
        then
                MESSAGE WARNING "Skipping OS updates. Limit is 10 minutes (expect timing is $(($tuned/60))."
                MESSAGE NOTICE "Try manual OS update 'sudo apt update ; sudo apt ${type,,}'."
-               UPGRADE_CNT="0:0:0:${nr/:*/}" ; printf -v ${2:-fake} "%s" "$UPGRADE_CNT"
+               APT_UPGRADE_CNT="0:0:0:${nr/:*/}" ; printf -v ${2:-fake} "%s" "$APT_UPGRADE_CNT"
                return 0
        elif TTY && [ "${type/*upgrade/upgrade}" = upgrade ]
        then
@@ -840,13 +957,13 @@ function UPDATE_SYSTEM() {
        #(( ${timing:-0} > $mysecs )) && \
        #    MESSAGE INFO "Increase OS system upgrading algorithm."
 
-       UPGRADABLE nr reset >/dev/null
+       APT::UPGRADABLE nr reset >/dev/null
        printf -v "${2:-fake}" "%s" ${nr/*:/} # upgraded:installed:remove:kept back
        return ${nr/:*/}
    }
 
    local todo rts=0 notice="OS system packages are up to date."
-   if ! UPGRADABLE todo
+   if ! APT::UPGRADABLE todo
    then
        MESSAGE INFO "No OS packages to be updated."
        return 0                              # if nothing to upgrade return
@@ -887,7 +1004,7 @@ function UPDATE_SYSTEM() {
         MESSAGE NOTICE "${notices}" ; LOGGER NOTICE "${notices}"
    fi
    rm -f ${TMP_DIR}/OSupgrade                # clean up update logging
-   UPGRADE_CNT=${todo}                       # update global update state var
+   APT_UPGRADE_CNT=${todo}                       # update global update state var
    return 0                                  # next time, try again
 }
 
@@ -905,6 +1022,9 @@ declare -A DOCKERS                  # array with container installation details
 # check integrety of download container images
 export DOCKER_CONTENT_TRUST=1
 
+MQTT_HOS="${MQTT_HOST}"             # dflt MQTT (external) service (localhost)  host to be used.
+# next creates a single point of crential picking
+USER_CRED="${USER_CRED}"            # flt user:password credentials. Single one for all?
 # ************************** HOMEASSTANT ********************************
 # see also: https://www.homeautomationguy.io/blog/home-assistant-tips/installing-docker-home-assistant-and-portainer-on-ubuntu-linux
 # container HOMEASSISTANT WEBgui on port 8123
@@ -912,13 +1032,13 @@ export DOCKER_CONTENT_TRUST=1
 DOCKERS[homeassistant]="Home Assistant Systsem (HAS). WebGui on port 8123"
 # container minimal disk space MB initial + operational space
 DOCKERS[homeassistant,MEM]=3200+1000
-DOCKERS[homeassistant,TIME]=400     # measured pull seconds
+DOCKERS[homeassistant,TIME]=400                  # measured pull seconds
 # docker container data (home) directory base
 DOCKERS[homeassistant,HOME]=${DOCKERDIR}/homeassistant
 # container image in repository docker
 DOCKERS[homeassistant,IMAGE]=ghcr.io/home-assistant/home-assistant:stable
 # container name
-DOCKERS[homeassistant,NAME]=homeassistant  # should be unique or first 12 chars image ID
+DOCKERS[homeassistant,NAME]=homeassistant        # should be unique or first 12 chars image ID
 # docker run default options
 DOCKERS[homeassistant,DFLT]=${DEFAULT_OPTIONS}
 # run with user id with private data
@@ -931,25 +1051,27 @@ DOCKERS[homeassistant,DATA]=/config
 # dbus is needed for BlueTooth access
 DOCKERS[homeassistant,OPTIONS]="
     --volume=/run/dbus:/run/dbus:ro
-    --volume=/run/dbus:/run/dbus:ro
-    --device-cgroup-rule='c!188:*!rw'"    # !-char will be converted to spece
+    --device-cgroup-rule='c!188:*!rw'"            # !-char will be converted to spece
 #    --workdir=/config
-#    --privileged
-#    --network=host
+#    --privileged                                 # will run as root
+#    --network=host                               # gives container access to host docker network
+# timezone this house is situated
 DOCKERS[homeassistant,ENV]="
     --env=TZ=Europe/Amsterdam
 "
-DOCKERS[homeassistant,CMD]=
-DOCKERS[homeassistant,DEP]=mosquitto     # HAS needs mosquitto or mqtt5
+DOCKERS[homeassistant,CMD]=                       # command to be run at start
+DOCKERS[homeassistant,DEP]=mqtt                   # HAS needs MQTT support (mosquitto or mqtt5)
 DOCKERS[homeassistant,PREP]="Preparation: Default homeassistant runs as user '${Black}${DOCKERS[homeassistant,USER]}${Reset}'.
 "
-DOCKERS[homeassistant,CUSTOM]="HACS"     # add HACS custom packages
-DOCKERS[homeassistant,CUSTOM]=""         # from 2026.11 is build in as Marketplace
+#DOCKERS[homeassistant,CUSTOM]="HACS"             # add HACS custom packages (deprecated)
+DOCKERS[homeassistant,CUSTOM]=""                  # from 2026.11 is build in as Marketplace
 DOCKERS[homeassistant,AFTER]="
 The docker container homeassistant will automatically start.
 Login via http://${HOSTIP}:8123  to allow HAS to start search for devices and install integrations.
 ${Red}Remark${Reset}: exported port e.g. 8123 can make the HAS service remote accessable.
 Homeassistant will add the custom: ${DOCKERS[homeassistant,CUSTOM]// /, /}.
+
+Default homeassistant will try to identify an MQTT service. Preferred is to use the local internal host: localhost.internal .
 "
 # default args: --name, --restart, --env TZ, --user, --publish, --volume /var/run/docker.sock
 
@@ -1014,7 +1136,7 @@ DOCKERS[zigbee2mqtt,ENV]="
 
 # if needed command arguments
 DOCKERS[zigbee2mqtt,CMD]=
-DOCKERS[zigbee2mqtt,DEP]=mosquitto       # container depends on service mosquitto to run
+DOCKERS[zigbee2mqtt,DEP]=mqtt       # container depends on service mosquitto to run
 DOCKERS[zigbee2mqtt,PREP]="Preparation: Default zigbee2mqtt runs as user '${Black}${DOCKERS[zigbee2mqtt,USER]}${Reset}'.
 Make sure you identify where the Zigbee dongle is available. E.g. ls /dev/serial/by-id/ or change that in the configuration.
 "
@@ -1033,6 +1155,8 @@ Serial dongle Z2M configuration how-to:
     ${Italic}adapter${Italic}: ember
     ${Italic}baudrate${Italic}: 460800 for Nabu Casa, 115200 for Sonoff zigbee dongle
     ${Italic}rtscts${Italic}: true for Nabu Casa, false for Sonoff dongle
+
+Default zigbee2mqtt will try to identify an MQTT service. Preferred is to use the local internal host: localhost.internal .
 "
 
 
@@ -1076,9 +1200,11 @@ DOCKERS[wud,DATA]=/store
 DOCKERS[wud,ENV]="
     --env=TZ=Europe/Amsterdam
     --env=WUD_WATCHER_LOCAL_CRON='15!1!*!*!6'
-    --env=WUD_TRIGGER_DOCKER_LOCAL_PRUNE=true
-    --env=WUD_AUTH_ADMIN_USER=admin
-    --env=WUD_AUTH_ADMIN_PASSWORD=adminMYpassword" # authentication is required from v9.8.0+
+    --env=WUD_TRIGGER_DOCKER_LOCAL_PRUNE=true"
+# authentication is required from v9.8.0+ Dflt: use USER_CRED credentials
+DOCKERS[wud,ENV]+="
+    --env=WUD_AUTH_ADMIN_USER=$( if [ -z "${USER_CRED}" ] ; then echo admin ; else echo ${USER_CRED/:*/} ; fi )
+    --env=WUD_AUTH_ADMIN_PASSWORD=$( if [ -z "${USER_CRED}" ] ; then echo adminMYpassword ; else echo ${USER_CRED/*:/} ; fi )"
 DOCKERS[wud,CMD]=""
 DOCKERS[wud,PREP]="Preparation: Default wud runs as user '${Black}${DOCKERS[wud,USER]:-anonymous}${Reset}'.
 "
@@ -1089,6 +1215,7 @@ Login via http://$(HOSTIP):3000.
 ${Red}Security remark: exported port 3000 can make wud remote accessable.
 See: https://getwud.github.io/wud/#/
 Using environment settings: ${DOCKERS[wud,ENV]}
+Web admin credentials: '${USER_CRED:-admin:adminMYpassword}'. See ./wud/setup.sh.
 "
 # default args: --name, --restart, --env TZ, --user, --publish, --volume /var/run/docker.sock
 
@@ -1186,6 +1313,8 @@ DOCKERS[mqtt5,PREP]="Preparation: Default mqtt5 runs as user '${Black}${DOCKERS[
 DOCKERS[mqtt5,AFTER]="
 The docker container mqtt5 (MQTT service) will automatically start and integrates with HAS.
 See: https://www.hivemq.com/blog/how-to-get-started-with-mqtt/
+In case of docker containers on this host connecting to MQTT service:
+se localhost.internal as MQTT service host when using bridge network.
 "
 # default args: --name, --restart, --env TZ, --user, --publish, --volume /var/run/docker.sock
 
@@ -1293,7 +1422,17 @@ SERVICES[docker,PORT]=                 # default via local sockets, no remote ac
 # how to get more inside of running docker containers:
 # hint: see docker documentation for usefull commands as 'ps', 'ls', 'cp', 'exec', 'logs', etc.
 
-# ***************** MOSQUITTO ******************************************
+# ***************** MQTT service ******************************************
+# search for (remote) MQTT service(s) in local network
+SERVICES[mqtt]="Search a (local)host servicing MQTT protocol. Maybe a remote host."
+SERVICES[mqtt,HOST]=${MQTT_HOST:-localhost} # hostname for localhost or hostname
+SERVICES[mqtt,CLIENT]=${USER_CRED}     # allowed user client: dflt: anonymous, or user[:password]
+SERVICES[mqtt,PORT]="1883"             # remote port
+SERVICES[mqtt,PREP]="MQTT credentials: either anonymous (dlft) or MQTT_USER:USER_PASSWORD.
+Use environment var USER_CRED=MQTT_USER:USER_PASSWORD to enable credential check."
+SERVICE[mqtt,AFTER]="Containers should use the MQTT host name ${Bold}localhost.internal${Reset}."
+#
+#                                      # local MOSQUITTO service
 SERVICES[mosquitto]="Mosquitto system broker service for MQTT messages e.g. from zigbee2mqtt, tasmota, etc."
 SERVICES[mosquitto,CONF]=/etc/mosquitto/conf.d/HAS.conf  # mqtt configuration file for HAS
 # next will be used by optional/alternative MQTT docker container config as well
@@ -1304,8 +1443,9 @@ SERVICES[mosquitto,PORT]="1883 8883"   # default service port 1883, if bridge cl
 SERVICES[mosquitto,BRIDGE]=            # port in case mosquitto is acting as bridge: eg IP:8883
 SERVICES[mosquitto,USER]=mosquitto     # default MQTT service system owner: user:password
 SERVICES[mosquitto,PREP]="MQTT credentials: either anonymous (dlft) or MQTT_USER:USER_PASSWORD.
-Use environment var MQTT_CRED=${MQTT_CRED:-MQTT_USER:USER_PASSWORD} to enable credential check."
-SERVICES[mosquitto,CLIENT]=${MQTT_CRED} # allowed user client: dflt: anonymous, or user[:password]
+Use environment var USER_CRED=MQTT_USER:USER_PASSWORD to enable credential check."
+SERVICES[mosquitto,CLIENT]=${USER_CRED} # allowed user client: dflt: anonymous, or user[:password]
+SERVICE[mosquitto,AFTER]="Containers should use the MQTT host name ${Bold}localhost.internal${Reset}."
 
 # ***************** AUTOFS *********************************************
 SERVICES[autofs]="Autofs service to access NAS server for archives and backups."
@@ -1421,33 +1561,6 @@ function CREATE_USER(){
     return $?
 }
 
-# generate compose.yaml file for 'docker compose up -d container-name' from CLI docker run file
-# args: container-name CLI-run-args-file output-yaml-file-name
-# run args has lines as --option-name=item and is sorted
-function COMPOSERIZE() {
-    local CNTR="$1" IN="${2:-/dev/null}" OUT="${3:-/dev/stderr}"
-    if ! [ -s "$IN" ] ; then return 1 ; fi
-    if ! [ -w $OUT ]
-    then
-         MESSAGE CRIT "Unable to write to YAML file $OUT."
-         return 1
-    fi
-    MESSAGE ERR "Not yet supported."
-    MESSAGE NOTICE "Use https://www.composerize.com/ conversion service."
-    return 1
-    MESSAGE NOTICE "Create compose YAML file $OUT for docker container compose $CNTR."
-    if [ -s $OUT ]
-    then
-        MESSAGE WARNING "YAML file exists! Will append to the file"
-    else
-        echo  "services:" >$OUT   # do not overwrite
-    fi
-    date +"  # Docker compose YAML for $CNTR Created on %d-%m-%Y %H:%M." >>$OUT
-    echo  "  $CNTR:" >>$OUT
-    # TO DO awk -v T=NONE
-    return 0
-}
-
 # generate docker run container arguments (alternative is to use compose YML)
 # generate docker run CLI optineal arguments. 
 # use composerize function to convert options to compose.yaml file
@@ -1459,8 +1572,8 @@ function CMD_RUN_CNTR() {
     INFO+="\n    Optional webGUI access of container '${Black}$CNTR${Reset}':"
     INFO+="\n    ${DOCKERS[$CNTR]}"
     local rts=0 ITEM D
-    # compile run argument list
-    for TYPE in LABEL NAME DFLT USER OPTIONS ENV DATA PORT DEVICE # sorted list of docker run options
+    # Generates sorted list of docker run options
+    for TYPE in LABEL NAME DFLT USER OPTIONS ENV DATA PORT DEVICE DEP
     do
         if echo "${DOCKERS[$CNTR,$TYPE]}" | grep -q UNDEFINED
         then
@@ -1473,7 +1586,7 @@ function CMD_RUN_CNTR() {
         LABEL)
             INFO+="\nAdded labels to container: script $VERSION, creation date."
             echo "--label=localhost.script=${SCRIPT}_${VERSION}"
-            echo "--label=localhost.created=$(date +%Y/%m/%d-%H:%M)"
+            echo "--label=localhost.created=$(date -Iminutes)"
         ;;
         DFLT)
             INFO+="\nDefault run arguments: ${DOCKERS[$CNTR,DFLT]}."
@@ -1531,6 +1644,20 @@ function CMD_RUN_CNTR() {
                 echo "${ITEM}"
             done
         ;;
+        DEP)                                        # if needed add host access via internal network
+	    if echo ${DOCKERS[$CNTR,DEP]} | grep -q -P '(MQTT|mqtt|1883)' || \
+               echo ${CONTAINERS} | grep -q -P '(mqtt5)'
+            then
+	        # add 172.17.0.1 alias /etc/hosts of docker container
+		if [ "${MQTT_HOST/*localhost*/localhost}" = localhost ]
+		then
+		   echo "--add-host=${MQTT_HOST/*localhost*/localhost}.internal:host-gateway"
+	           INFO+="\nUse in container YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883"
+		   LOGGER NOTICE "For container $CNTR: Use in YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
+		   INSTALLED[$CNTR]+="Use in YAML config as mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
+		fi
+	    fi
+	;;
         OPTIONS)
             INFO+="\n Added extra options: ${DOCKERS[$CNTR,OPTIONS]}"
             for ITEM in ${DOCKERS[$CNTR,OPTIONS]}
@@ -1672,9 +1799,14 @@ function HELP(){
 $SCRIPT script version: $VERSION
 
 How to use this command:
-   ${Black}$0 [--level=LEVEL|--debug|--noprogress|help|default|install|update|purge|${Italic}container|service ...]${Reset}
+   ${Black}[environment VAR=string] $0 [--level=LEVEL|--debug|--noprogress|help|default|install|update|purge|${Italic}container|service ...]${Reset}
 
-Optional argument:
+Environment options:
+'${Black}MQTT_HOST=hostname${Reset}' external MQTT host service hostname.
+    Default empty: script will scan local network or add localhost.internal.
+'${Black}USER_CRED=user:passwoord${Reset}' Default: anonimous.
+
+Argument options:
 '${Black}--level=LEVEL${Reset}' or '${Black}-l=LEVEL${Reset}': level of verbosity.
     Levels of verbosity (prioritized): ${Black}$(echo ${!LEVEL[@]} | sed 's/ /, /g')${Reset}.
     Default logging level: $MSG
@@ -1703,7 +1835,15 @@ The container will be created via the 'docker run args ... image' (detached/alwa
     On successful install an experimental compose.yaml file is generated in the container home directory.
 If the docker container is dependent on a service the script will automatically install the service.
 
+Local services host configuration:
+Docker containers for which (manual) configuration
+a local service is needed one should use ${Bold}localhost.internal${Reset} as host service name.
+The localhost.internal should be added in the container compose file pointing to host-gateway in the docker internal network.
+E.g. --add-host=localhost.internal:host-gateway
+The script will try to detect such case and configure such e.g. for zigbee2mqtt and homeassistant containers.
+
 Command arguments configuration examples:
+
 ${Blue}$SCRIPT defaults${Reset}
      Runs with default container/image and service set.
      Default containers or services are: ${DEFAULTS// /, }.
@@ -2135,6 +2275,7 @@ bridge_insecure true
     else
         LOGGER NOTICE "Mosquitto is configured and is not accepting anonimous messages."
     fi
+    MQTT_HOST=localhost                        # force to use localhost for local MQTT traffic
     return 0
 }
 
@@ -2175,7 +2316,7 @@ function CONFIG_AUTOFS() {
     ${SUDO:-sudo} systemctl restart autofs
 
     # test if smb archive can be accessed we need smbclient samba application
-    if ! which smbclient >/dev/null ; then APT::install smbclients ; fi
+    if ! which smbclient &>/dev/null ; then APT::install smbclients ; fi
     MESSAGE NOTICE "Test 'autofs' for SMB shared archives."
     if ! touch ${BACKUP_DIR}/testSMB || \
        ! smb-client --user=${SERVICES[autofs,CLIENT]/:*/}%${SERVICES[autofs,CLIENT]/*:/} --command='rm testSMB' ${SERVICES[autofs,SHARE]} 
@@ -2503,42 +2644,52 @@ function REMOVE_IMAGE(){
 # zigbee2mqtt configuration via environment settings iso via configuration.yaml
 # see for more: https://www.zigbee2mqtt.io/guide/configuration/mqtt.html
 function ZIGBEE2MQTT_MQTT(){
-    local ITEM PRT
+    local ITEM PRT CRED=${SERVICES[mosquitto,CLIENT]}
+    local MQhost=${MQTT_HOST}
+    [ -z "$CRED" ] && CRED=${USER_CRED}             # use prefered USR credentials
     for ITEM in $@
     do
         case "$ITEM" in
           server)
-            for PRT in ${SERVICES[mosquitto,PORT]}
+            for PRT in ${SERVICES[mqtt,PORT]}       # localhost in docker needs a host alias
             do
-                if LISTENING "${PRT}" ${SERVICES[mosquitto,HOST]:-localhost}
+	        if [ -z "${MQhost}" ]
+	        then                                # search for a remote host
+		    MQhost=$(SEARCH::service ${PRT/MQTT/1833})
+		    [ -z "$MQhost" ] && continue
+		elif ! LISTENING ${PRT/MQTT/183} ${MQhost/*localhost*/localhost}
+		then continue
+                fi
+                if [ -n "${MQhost}" ]
                 then
-                     echo "  server: mqtt://${SERVICES[mosquitto,HOST]:-localhost}:${PRT}"
-                     MESSAGE INFO "Using MQTT service: mqtt://${SERVICES[mosquitto,HOST]:-localhost}:${PRT}."
+                     MESSAGE NOTICE "Using MQTT service: mqtt://${MQhost/*localhost*/localhost.internal}:${PRT/MQTT/1883}."
+                     echo "  server: mqtt://${MQhost/*localhost*/localhost.internal}:${PRT/MQTT/1883}"
                      break
                 fi
+		PRT=''
             done
             [ -z "$PRT" ] && \
                MESSAGE WARNING "No running MQTT service (mosquitto?), detected.\nService is needed for zigbee2mqtt or configure a remote one." && \
                return 1
           ;;
           user)
-            if [ -n "${SERVICES[mosquitto,CLIENT]/:*/}" ]
+            if [ -n "${CRED/:*/}" ]
             then
-                echo "  user: ${SERVICES[mosquitto,CLIENT]/:*/} "
-                MESSAGE NOTICE "Zigbee2mqtt MQTT user authorized: ${SERVICES[mosquitto,CLIENT]/:*/}."
+                echo "  user: ${CRED/:*/} "
+                MESSAGE NOTICE "Zigbee2mqtt MQTT user authorized: ${CRED/:*/}."
             else
                 echo "  # user: anonimous"
                 MESSAGE WARNING "Zigbee2mqtt MQTT user authorisation anonymous."
             fi
             ;;
           password)
-            if echo "${SERVICES[mosquitto,CLIENT]}" | grep -q ':' && [ -n "${SERVICES[mosquitto,CLIENT]/*:/}" ]
+            if [ -n "${CRED/*:/}" ]
             then
-               echo "  password: ${SERVICES[mosquitto,CLIENT]/:*/}"
-               MESSAGE DEBUG "Zigbee2mqtt MQTT authorisation password ${SERVICES[mosquitto,CLIENT]/*:/}."
+               echo "  password: ${CRED/:*/}"
+               MESSAGE DEBUG "Zigbee2mqtt MQTT authorisation password ${CRED/*:/}."
             else
                echo "  # password: acacadabra"
-               [ -n "${SERVICES[mosquitto,CLIENT]/:*/}" ] && MESSAGE WARNING "Zigbee2mqtt MQTT authorisation user ${SERVICES[mosquitto,CLIENT]/:*/}: no password!"
+               [ -n "${CRED/:*/}" ] && MESSAGE WARNING "Zigbee2mqtt MQTT authorisation user ${CRED/:*/}: no password!"
             fi
             ;;
         esac
@@ -2655,7 +2806,7 @@ frontend:
 # Home Assistant integration (MQTT discovery)
 homeassistant:
   enabled: ${DEVDISCOVERY:-false}
-  # MQTT local settings (do not use localhost: connect problems)
+  # MQTT local settings (use localhost.internal iso localhost)
 mqtt:
   base_topic: zigbee2mqtt
 $(ZIGBEE2MQTT_MQTT server user password)
@@ -3203,7 +3354,27 @@ function PURGE_APP(){
 
 # check if dependant container or service is available, if not add them
 function ADD_ITEM() {
-   local rts=1 ITEM=${1,,} TYPE
+   local rts=1 ITEM=${1,,} TYPE SRV
+   # check if ITEM is listening on a port on the local network
+   case ${ITEM} in
+     mosquitto|mqtt5)
+	   MQTT_HOST=localhost                        # MQTT is serviced from this host
+	   ;;
+     mqtt)                                            # MQTT mosquitto service is preferred
+	   MESSAGE INFO "Start to search for MQTT service on local network."
+	   [ -z "$MQTT_HOST" ] && SRV=$(SEARCH::service MQTT) || SRV=$MQTT_HOST
+           if [ -n "$SRV" ]
+	   then
+	       MESSAGE INFO "Found MQTT port service available on host ${SRV}."
+	       MQTT_HOST=${SRV}
+	       return 0                               # port is serviced
+	   else
+	       MQTT_HOST=localhost
+	       ADD_ITEM mosquitto                     # dflt MQTT service
+	       return $?
+	   fi
+	   ;;
+   esac
    if [ -n "$2" ] ; then TYPE=" (e.g. $2 depends on it)" ; fi
    if echo ${CONTAINERS} ${DEAMONS} | grep -q "^${ITEM}$" ; then return 0 ; fi  # already added
    # is it a supported docker container?
