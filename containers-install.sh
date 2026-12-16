@@ -26,7 +26,7 @@
 #   language governing rights and limitations under the RPL.
 
 # Alternative containers? Use Google to find standard docker container installation details.
-VERSION=$(echo  '$Revision: 5.11 $ $Date: 2026/12/15 21:59:25 $' | awk '{ printf("V%s_%s", $2,$5);}')
+VERSION=$(echo  '$Revision: 5.13 $ $Date: 2026/12/16 15:23:17 $' | awk '{ printf("V%s_%s", $2,$5);}')
 #
 #if [ -n "${_Dbg_DEBUGGER_LEVEL}" ] ; then echo "BASH DEBUG MODE" 1>&2 ; fi
 SCRIPT=$(basename $0)
@@ -46,7 +46,10 @@ else                                 # clean up old temporary used dirs
 fi
 TMP_DIR=$(mktemp -d ${TMP_DIR}XXXXXXXXXX)         # directory for temporary files
 TMP_LOG="$(pwd)/LOG-RUN_${SCRIPT/%\.sh/.log}"     # save logging of the work done
-if [ -s "$TMP_LOG" ] ; then rm -f "$TMP_LOG" ; fi # clean up
+if [ -s "$TMP_LOG" ]
+then                                 # clean up if elder as one week
+	find $TMP_LOG -mtime +7 -a -exec rm -f "{}"
+fi
 METERING=${METERING:-on}             # turn timing logging on/off
 # no progress bar show: yes/none
 NOPROGRESS=                          # default turned on
@@ -328,7 +331,7 @@ function ERRORS() {
     rm -f ${TMP_DIR}/"$F"
     read -p "${Red}ERRORS${Reset} Hit just ${Blue}${Under}hit enter key to try again${Reset}." -s -t 10 ANONIMOUS || \
             MESSAGE EMERG "DISCONTINUED. Exiting."
-    echo -e "$(tput cuu 1; tput el)" >$VERBOSE
+    echo -e "${Cuu1}${El}" >$VERBOSE
     return 0
 }
 
@@ -727,11 +730,13 @@ function APT::show() {
 # example: SELECTED=$(SELECT::item one two three four)
 function SELECT::item() {
     local P=${1} ; shift ; local I REPLY ITEMS=($@)
-    PS3="$(tput bold)To select one, type the number. Type <cntrl>d for none:$(tput sgr0) "
+    [ $# -le 1 ] && ( [ $# -gt 0 ] && echo "$1" && return 0 || return 1) # one selection or none
+    [ -z "$(tty)" ] && echo "$1" && return 0  # no terminal control, return first item
+    PS3="${Bold}${Black}To select one, type the number. Type <cntrl>d for none:${Reset} "
     MESSAGE WARN "Found ${#ITEMS[@]} hosts servicing on ${P/1883/MQTT}."
-    select I in $@
+    tput bold ; tput setaf 4 ; select I in $@ # election table in blue and bold
     do
-       echo -n $(tput cuu1)$(tput el) 1>&2
+       echo -n ${Cuu1}${El} 1>&2
        case $REPLY in
        [1-9]*)
            if (( $REPLY <= ${#ITEMS[@]} ))
@@ -783,13 +788,20 @@ function SEARCH::service() {
         ! echo  "$HOSTS" | grep -q "localhost" && return 1
         echo localhost ; return 0
     fi
-    local ALIAS SELECT=" "
+    local ALIAS SELECT=" " LOCAL=''
     for HOST in ${HOSTS}                     # check host container connectability
     do
+	ALIAS=''
         # get host alias for container
         if DOCKER::Port ${PORT/MQTT/1883} ALIAS $HOST
         then                                 # add if new host found
-            [ -n "${SELECT/* ${ALIAS} */}" ] && SELECT=" ${ALIAS} ${SELECT}"
+            [ -z "${SELECT/* ${ALIAS} */}" ] && continue
+	    if [ "${ALIAS/*localhost*/localhost}" = localhost ]
+	    then
+		SELECT=" localhost ${SELECT/# /}" # localhost is first on selection
+	    else
+                SELECT="${SELECT/% /} ${ALIAS} "
+	    fi
         fi
     done
     if (( $(wc -w <<<"$SELECT" ) > 1 ))
@@ -933,7 +945,7 @@ function UPDATE_SYSTEM() {
        then
            read -p "Hit ${Blue}enter key${Reset} within 10 seconds to ${Blue}${Under}skip the OS ${type^^}${Reset}." -t "${T:-10}" ans
            (( $? > 0 )) && ans=no && echo >$VERBOSE
-           echo -e -n "$(tput cuu1; tput el)" >$VERBOSE
+           echo -e -n "${Cuu1}${El}" >$VERBOSE
        else ans=no
        fi
        if [ "$ans" != no ] ; then unset INSTALLED[upgrade] ; return 0 ; fi   # do no take action
@@ -1143,20 +1155,26 @@ Make sure you identify where the Zigbee dongle is available. E.g. ls /dev/serial
 DOCKERS[zigbee2mqtt,AFTER]="
 The docker container zigbee2mqtt will automatically start.
 Use http://$(HOSTIP):8080 to define dongle Z2M configuration, log level and web frontend first.
+
 If connected to dongle, the antenna led will stop flashing.
 Then reload via http://$(HOSTIP):8080  to allow zigbee devices to join.
+
 ${Red}Security remark${Reset}:
-  The exported port 8080 can make the zigbee service remote accessable.
+  The exported port ${Black}8080${Reset} can make the zigbee service remote accessable.
   See: https://www.zigbee2mqtt.io/guide/configuration/
 
 Serial dongle Z2M configuration how-to:
   Use 'ls /dev/serial/by-id/' to obtain device path and name
-    ${Italic}port: e.g. /dev/serial/by-id/usb-Nabu_Casa_ZBT-2_(your serial #)-if00
-    ${Italic}adapter${Italic}: ember
-    ${Italic}baudrate${Italic}: 460800 for Nabu Casa, 115200 for Sonoff zigbee dongle
-    ${Italic}rtscts${Italic}: true for Nabu Casa, false for Sonoff dongle
+    ${Italic}port${Reset}: e.g. ${Black}/dev/serial/by-id/usb-Nabu_Casa_ZBT-2_(your serial #)-if00${Reset}
+    ${Italic}adapter${Reset}:  ${Black}ember${Reset}
+    ${Italic}baudrate${Reset}: ${Black}460800${Reset} for Nabu Casa,
+              ${Black}115200${Reset} for Sonoff zigbee dongle
+    ${Italic}rtscts${Reset}:   ${Black}true${Reset}   for Nabu Casa,
+              ${Black}false${Reset}  for Sonoff dongle
 
-Default zigbee2mqtt will try to identify an MQTT service. Preferred is to use the local internal host: localhost.internal .
+Default zigbee2mqtt will try to identify an ${Black}MQTT${Reset} (default port 1883) service.
+Preferred is to use the local internal host: ${Black}${Italic}localhost.internal${Reset}.
+Change zigbee2mqtt configuration settings to use non default credentials for MQTT service.
 "
 
 
@@ -1928,7 +1946,7 @@ ${Black}TO DO${Reset}:
             do
                printf "  ${Blue}%-16s${Reset}\n    %s\n" "${CNTR}" "${DOCKERS[$CNTR]}."
             done
-            echo -e "Manage docker containers via CLI commands: ${Black}docker {ps|restart|stop|status} ${Italic}container_name${Reset}'.\nAnd/or use 'portainer' or 'wud'. Remote accessable."
+            echo -e "Manage docker containers via CLI commands: ${Black}docker {ps|restart|stop|status|exec} ${Italic}container_name${Reset}'.\nAnd/or use 'portainer' or 'wud'. Remote accessable."
          fi
     fi
     if [ -z "$1" ] ; then exit 0 ; fi
@@ -2009,7 +2027,7 @@ ${Black}TO DO${Reset}:
                  echo -n -e "${Black}After installation${Reset}:"
                  echo "${DOCKERS[$CNTR,AFTER]}"
             fi
-            echo -e "Manage docker containers via CLI command:\n  '${Black}docker {ps|restart|stop|status} ${Italic}$CNTR${Reset}'.\nOr use (remote) '${Black}portainer${Reset}' or '${Black}wud${Reset}'."
+            echo -e "Manage docker containers via CLI command:\n  '${Black}docker {ps|restart|stop|status|exec} ${Italic}$CNTR${Reset}'.\nOr use (remote) '${Black}portainer${Reset}' or '${Black}wud${Reset}'."
             echo -e "For more information managing docker containers see: https://linuxconfig.org/?s=docker ."
 
         elif echo "${!SERVICES[@]}" | sed 's/[a-z][a-z0-9]*,[A-Z][A-Z]*//g' |  grep -q "${CNTR}"
@@ -2190,7 +2208,7 @@ function CONFIG_MOSQUITTO() {
             else ANONIMOUS=false
             fi
         fi
-        echo "$(tput cuu 1; tput el)" >$VERBOSE
+        echo -e "${Cuu1}${El}" >$VERBOSE
     fi
     # Another mosquitto service is running? E.g. multiple zigbee2mqtt services.
     # One may need to add bridge modus in the config file.
@@ -2644,8 +2662,11 @@ function REMOVE_IMAGE(){
 # zigbee2mqtt configuration via environment settings iso via configuration.yaml
 # see for more: https://www.zigbee2mqtt.io/guide/configuration/mqtt.html
 function ZIGBEE2MQTT_MQTT(){
-    local ITEM PRT CRED=${SERVICES[mosquitto,CLIENT]}
+    local ITEM PRT CRED=${SERVICES[mosquitto,CLIENT]} INFO=$1
     local MQhost=${MQTT_HOST}
+    if [ "${INFO^^}" = INFO ]
+    then INFO=INFO ; shift                          # info only eg called from HELP fie 
+    fi
     [ -z "$CRED" ] && CRED=${USER_CRED}             # use prefered USR credentials
     for ITEM in $@
     do
@@ -2653,7 +2674,7 @@ function ZIGBEE2MQTT_MQTT(){
           server)
             for PRT in ${SERVICES[mqtt,PORT]}       # localhost in docker needs a host alias
             do
-	        if [ -z "${MQhost}" ]
+	        if [ -z "${MQhost}" ] && [ "$INFO" != INFO ]
 	        then                                # search for a remote host
 		    MQhost=$(SEARCH::service ${PRT/MQTT/1833})
 		    [ -z "$MQhost" ] && continue
@@ -2787,7 +2808,7 @@ function ZIGBEE2MQTT_CONF() {
     local INF=${1}                                  # only HELPINFO? PRT only
     local CONF=${DOCKERS[zigbee2mqtt,DATA]/:*/}
     local TYPE BRATE RTSCTS DBG=${DEBUG/?*/debug}
-    local DEVDISCOVERY=true                          # sets home asstsatant device discovery
+    local DEVDISCOVERY=true                         # sets home asstsatant device discovery
     MESSAGE INFO "Home Assistant device discovery: ${DEVDISCOVERY:-turned off}."
     CONF=${DOCKERS[zigbee2mqtt,HOME]}/${CONF/\/*\//}/configuration.yaml
     if ! [ -s ${CONF} ]
@@ -2809,7 +2830,7 @@ homeassistant:
   # MQTT local settings (use localhost.internal iso localhost)
 mqtt:
   base_topic: zigbee2mqtt
-$(ZIGBEE2MQTT_MQTT server user password)
+$(ZIGBEE2MQTT_MQTT ${INF/?*/INFO} server user password)
 # Serial settings, only required when Zigbee2MQTT fails to start with:
 #   USB adapter discovery error (No valid USB adapter found).
 serial:
@@ -2952,14 +2973,14 @@ function GET_ARCHIVED() {
            echo -e "${Red}$CNT${Reset}\t${FILE[$CNT]}" >>$VERBOSE
        done
        read -p "Enter which number? ${#FILE[@]} or enter path/filename or leave it blank (none): " -t 30 ANSWER
-       echo "$(tput cuu 1; tput el)" >$VERBOSE
+       echo -e "${Cuu1}${El}" >$VERBOSE
    fi
    if [ -n "$ANSWER" ]
    then
        ARCHIVED[$CNTR]=${FILE[$ANSWER]}
    else
        read -p "Enter your backup file (compressed) tar file: " -t 30 ANSWER
-       echo "$(tput cuu 1; tput el)" >$VERBOSE
+       echo -e "${Cuu1}${El}" >$VERBOSE
        if [ -z "$ANSWER" ] ; then return 1 ; fi
        if ${SUDO:-sudo} file -z "${ANSWER:-NoNe}" | grep -q 'POSIX tar'
        then
@@ -3567,6 +3588,7 @@ done
         echo -e "Bash script ${SCRIPT} is using log level: ${Blue}${MSG^^}${Reset}." >${VERBOSE}
 
 # collect list of containers and services to manipulate
+LOGGING NOTICE $(date "+%xT%X $(hostname) LOGging $SCRIPT")
 
 # check if first arg is defining operational modus
 while [ -n "${1}" ]
