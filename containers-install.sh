@@ -26,7 +26,7 @@
 #   language governing rights and limitations under the RPL.
 
 # Alternative containers? Use Google to find standard docker container installation details.
-VERSION=$(echo  '$Revision: 5.13 $ $Date: 2026/12/16 15:23:17 $' | awk '{ printf("V%s_%s", $2,$5);}')
+VERSION=$(echo  '$Revision: 5.14 $ $Date: 2026/12/16 16:55:50 $' | awk '{ printf("V%s_%s", $2,$5);}')
 #
 #if [ -n "${_Dbg_DEBUGGER_LEVEL}" ] ; then echo "BASH DEBUG MODE" 1>&2 ; fi
 SCRIPT=$(basename $0)
@@ -1672,7 +1672,7 @@ function CMD_RUN_CNTR() {
 		   echo "--add-host=${MQTT_HOST/*localhost*/localhost}.internal:host-gateway"
 	           INFO+="\nUse in container YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883"
 		   LOGGER NOTICE "For container $CNTR: Use in YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
-		   INSTALLED[$CNTR]+="Use in YAML config as mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
+		   INSTALLED[$CNTR]+="\nUse in YAML config as mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
 		fi
 	    fi
 	;;
@@ -2451,11 +2451,11 @@ function ADD_SERVICE(){
     STATUS=$?
     if (( $STATUS == 0 ))
     then
-        INSTALLED[${SRVR}]="${Green}Installed${Reset} system service ${Italic}${SRVR}${Reset}."
-        [ -n "${SERVICES[$SRVR,PORT]}" ] && INSTALLED[${SRVR}]+=" Port ${Italic}${SERVICES[$SRVR,PORT]}${Reset}."
+        INSTALLED[${SRVR}]+="\n${Green}Installed${Reset} system service ${Italic}${SRVR}${Reset}"
+        [ -n "${SERVICES[$SRVR,PORT]}" ] && INSTALLED[${SRVR}]+="\n Port ${Italic}${SERVICES[$SRVR,PORT]}${Reset}."
     else
         MESSAGE SKIPPED "Failed to install system service '${Red}$SRVR${Reset}'. Skipped."
-        INSTALLED[${SRVR}]="${Red}Failed${Reset} to install container ${Italic}$SRVR${Reset}."
+        INSTALLED[${SRVR}]+="\n${Red}Failed${Reset} to install container ${Italic}$SRVR${Reset}."
     fi
     return $STATUS
 }
@@ -3066,7 +3066,7 @@ function ADD_CONTAINER(){
      ;;
      2)
          MESSAGE INFO "Container image '${CNTR}' is up to date, but not active.."
-         INSTALLED[$CNTR]+="Updated docker container"
+         INSTALLED[$CNTR]+="\n${Green}Updated${Reset} docker container ${Black}$CNTR${Reset}"
          if systemctl --quiet is-active docker              # just restart container
          then
              if ${SUDO}docker ps --format '{{.Names}}' | grep -q "${CNTR}"
@@ -3291,10 +3291,10 @@ EOF
     MESSAGE NOTICE "Container runs with effective user: ${PRT:-${Blue}anonymous${Reset}}."
     if (( $STATUS == 0 ))
     then
-        INSTALLED[${CNTR}]="${Green}Installed${Reset} container ${Black}$CNTR${Reset},\neffective user ${Italic}${PRT:-anonymous}${Reset}, homedirectory ${DOCKERS[$CNTR,HOME]},\n port(s): ${Italic}${PRTS:-None}${Reset}."
+        INSTALLED[${CNTR}]+="\n${Green}Installed${Reset} container ${Black}$CNTR${Reset}\n effective user ${Italic}${PRT:-anonymous}${Reset},\n homedirectory ${DOCKERS[$CNTR,HOME]},\n port(s): ${Italic}${PRTS:-None}${Reset}."
         LOGGER NOTICE "Docker container '${CNTR}' successfully installed and started."
     else
-        INSTALLED[${CNTR}]="${Red}Failed${Reset} to install container ${Italic}$CNTR${Reset}."
+        INSTALLED[${CNTR}]+="\n${Red}Failed${Reset} to install container ${Italic}$CNTR${Reset}."
         LOGGER ERR "Failed to install and run docker container '${CNTR}'."
     fi
     return $STATUS
@@ -3486,7 +3486,7 @@ function ADD_CNTRcustom() {
                           tee -a ${TMP_DIR}/custom | (grep -P '^(INFO|ERR|WARN)' || true)
                         then
                             MESSAGE OK "$notice"
-                            INSTALLED[$cntr]="${INSTALLED[$cntr]/%./.\\n}${notice}."
+                            INSTALLED[$cntr]+="\n${INSTALLED[$cntr]/%./.\\n}${notice}."
                         else
                             ERRORS custom
                             rts=1
