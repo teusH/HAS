@@ -26,7 +26,7 @@
 #   language governing rights and limitations under the RPL.
 
 # Alternative containers? Use Google to find standard docker container installation details.
-VERSION=$(echo  '$Revision: 5.14 $ $Date: 2026/12/16 16:55:50 $' | awk '{ printf("V%s_%s", $2,$5);}')
+VERSION=$(echo  '$Revision: 5.18 $ $Date: 2026/12/18 14:41:35 $' | awk '{ printf("V%s_%s", $2,$5);}')
 #
 #if [ -n "${_Dbg_DEBUGGER_LEVEL}" ] ; then echo "BASH DEBUG MODE" 1>&2 ; fi
 SCRIPT=$(basename $0)
@@ -48,7 +48,7 @@ TMP_DIR=$(mktemp -d ${TMP_DIR}XXXXXXXXXX)         # directory for temporary file
 TMP_LOG="$(pwd)/LOG-RUN_${SCRIPT/%\.sh/.log}"     # save logging of the work done
 if [ -s "$TMP_LOG" ]
 then                                 # clean up if elder as one week
-	find $TMP_LOG -mtime +7 -a -exec rm -f "{}"
+    find $TMP_LOG -mtime +7 -a -exec rm -f "{}" ';'
 fi
 METERING=${METERING:-on}             # turn timing logging on/off
 # no progress bar show: yes/none
@@ -206,7 +206,7 @@ function CLEANUP() {
   fi
   if [ "$TMP_LOG" != /dev/null ] && [ -s "$TMP_LOG" ]
   then
-      MESSAGE NOTICE "Installation logging saved in ${Blue}$TMP_LOG${Reset}."
+      MESSAGE INFO "Installation logging saved in ${Blue}$TMP_LOG${Reset}."
   fi
   if [ -n "$(tty)" ]
   then
@@ -529,7 +529,7 @@ function BAR::secs() {                # calibrate seconds, optional arg2: docker
         Pi?4*)                         # RPi 4 Model B
             BARfactor=300 ;;
         Pi?3*)                         # RPi 3 Model B
-            BARfactor=600 ;;
+            BARfactor=900 ;;
         x86-64/desktop|*)              # Intel desktop or default 100%
             BARfactor=100 ;;
         esac
@@ -791,17 +791,17 @@ function SEARCH::service() {
     local ALIAS SELECT=" " LOCAL=''
     for HOST in ${HOSTS}                     # check host container connectability
     do
-	ALIAS=''
+        ALIAS=''
         # get host alias for container
         if DOCKER::Port ${PORT/MQTT/1883} ALIAS $HOST
         then                                 # add if new host found
             [ -z "${SELECT/* ${ALIAS} */}" ] && continue
-	    if [ "${ALIAS/*localhost*/localhost}" = localhost ]
-	    then
-		SELECT=" localhost ${SELECT/# /}" # localhost is first on selection
-	    else
+            if [ "${ALIAS/*localhost*/localhost}" = localhost ]
+            then
+                SELECT=" localhost ${SELECT/# /}" # localhost is first on selection
+            else
                 SELECT="${SELECT/% /} ${ALIAS} "
-	    fi
+            fi
         fi
     done
     if (( $(wc -w <<<"$SELECT" ) > 1 ))
@@ -863,7 +863,7 @@ function APT::UPGRADABLE() {
        if ! sudo true || ! sudo --validate 
        then
             MESSAGE WARNING "Superuser credentials are required to get upgrade info. Skip upgrading."
-            printf -v ${fake} "%s" "0:0:0:0"
+            printf -v ${fake} "%s" "0:0:0:0" && APT_UPGRADE_CNT="0:0:0:0"
             return 1
        fi
        BAR::START "OS updates?" 15
@@ -1034,7 +1034,7 @@ declare -A DOCKERS                  # array with container installation details
 # check integrety of download container images
 export DOCKER_CONTENT_TRUST=1
 
-MQTT_HOS="${MQTT_HOST}"             # dflt MQTT (external) service (localhost)  host to be used.
+MQTT_HOST="${MQTT_HOST}"             # dflt MQTT (external) service (localhost)  host to be used.
 # next creates a single point of crential picking
 USER_CRED="${USER_CRED}"            # flt user:password credentials. Single one for all?
 # ************************** HOMEASSTANT ********************************
@@ -1663,19 +1663,19 @@ function CMD_RUN_CNTR() {
             done
         ;;
         DEP)                                        # if needed add host access via internal network
-	    if echo ${DOCKERS[$CNTR,DEP]} | grep -q -P '(MQTT|mqtt|1883)' || \
+            if echo ${DOCKERS[$CNTR,DEP]} | grep -q -P '(MQTT|mqtt|1883)' || \
                echo ${CONTAINERS} | grep -q -P '(mqtt5)'
             then
-	        # add 172.17.0.1 alias /etc/hosts of docker container
-		if [ "${MQTT_HOST/*localhost*/localhost}" = localhost ]
-		then
-		   echo "--add-host=${MQTT_HOST/*localhost*/localhost}.internal:host-gateway"
-	           INFO+="\nUse in container YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883"
-		   LOGGER NOTICE "For container $CNTR: Use in YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
-		   INSTALLED[$CNTR]+="\nUse in YAML config as mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
-		fi
-	    fi
-	;;
+                # add 172.17.0.1 alias /etc/hosts of docker container
+                if [ "${MQTT_HOST/*localhost*/localhost}" = localhost ]
+                then
+                   echo "--add-host=${MQTT_HOST/*localhost*/localhost}.internal:host-gateway"
+                   INFO+="\nUse in container YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883"
+                   LOGGER NOTICE "For container $CNTR: Use in YAML config mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
+                   INSTALLED[$CNTR]+="\nUse in YAML config as mqtt host '${MQTT_HOST/*localhost*/localhost}.internal' on port 1883."
+                fi
+            fi
+        ;;
         OPTIONS)
             INFO+="\n Added extra options: ${DOCKERS[$CNTR,OPTIONS]}"
             for ITEM in ${DOCKERS[$CNTR,OPTIONS]}
@@ -1817,7 +1817,7 @@ function HELP(){
 $SCRIPT script version: $VERSION
 
 How to use this command:
-   ${Black}[environment VAR=string] $0 [--level=LEVEL|--debug|--noprogress|help|default|install|update|purge|${Italic}container|service ...]${Reset}
+   ${Black}[environment VAR=string] $0 [--level=LEVEL|--debug|--noprogress|help|default|install|update|upgrade|noupgrade|purge|${Italic}container|service ...]${Reset}
 
 Environment options:
 '${Black}MQTT_HOST=hostname${Reset}' external MQTT host service hostname.
@@ -1842,6 +1842,7 @@ Argument options:
 '${Black}help${Reset} name1 ...' shows container docker 'docker run --detach ...'
 
 '${Black}install${Reset}' installs or updates a docker container/image or system service (docker, mosquitto).
+'${Black}upgrade|noupgrade|noupdate${Reset}' Upgrade of skip automtic upgrading the system OS applications.
 '${Black}update${Reset}' update and restarts a docker container.
     Install or update may be followed with container name(s). Default: default set of containers.
 'container' is either a container name (prefer lowercase) or defaults (all default containers).
@@ -2410,6 +2411,7 @@ function CHECK_FREESPACE() {
 # add debian standard service (these are not docker containers)
 function ADD_SERVICE(){
     local SRVR=${1} STATUS
+    [ "$APT_UPGRADE_CNT" = 0:0:0:0 ] && return 1     # upgrading is turned off
     UPDATE_SYSTEM                                    # update check and eventually upgrade OS
     STATUS=$?
     [ "$SRVR" = upgrade ] && return $STATUS          # upgrade is not an active OS service deamon
@@ -2674,12 +2676,12 @@ function ZIGBEE2MQTT_MQTT(){
           server)
             for PRT in ${SERVICES[mqtt,PORT]}       # localhost in docker needs a host alias
             do
-	        if [ -z "${MQhost}" ] && [ "$INFO" != INFO ]
-	        then                                # search for a remote host
-		    MQhost=$(SEARCH::service ${PRT/MQTT/1833})
-		    [ -z "$MQhost" ] && continue
-		elif ! LISTENING ${PRT/MQTT/183} ${MQhost/*localhost*/localhost}
-		then continue
+                if [ -z "${MQhost}" ] && [ "$INFO" != INFO ]
+                then                                # search for a remote host
+                    MQhost=$(SEARCH::service ${PRT/MQTT/1833})
+                    [ -z "$MQhost" ] && continue
+                elif ! LISTENING ${PRT/MQTT/183} ${MQhost/*localhost*/localhost}
+                then continue
                 fi
                 if [ -n "${MQhost}" ]
                 then
@@ -2687,7 +2689,7 @@ function ZIGBEE2MQTT_MQTT(){
                      echo "  server: mqtt://${MQhost/*localhost*/localhost.internal}:${PRT/MQTT/1883}"
                      break
                 fi
-		PRT=''
+                PRT=''
             done
             [ -z "$PRT" ] && \
                MESSAGE WARNING "No running MQTT service (mosquitto?), detected.\nService is needed for zigbee2mqtt or configure a remote one." && \
@@ -3055,7 +3057,7 @@ function ADD_CONTAINER(){
      5)
          MESSAGE ERR "Not enough disk space for container '${CNTR}'" "Skipped"
          return 1
-     ;;	 
+     ;;
      4)
          MESSAGE ERR "Invalid container '${CNTR}' image"
          return 1
@@ -3379,22 +3381,22 @@ function ADD_ITEM() {
    # check if ITEM is listening on a port on the local network
    case ${ITEM} in
      mosquitto|mqtt5)
-	   MQTT_HOST=localhost                        # MQTT is serviced from this host
-	   ;;
+           MQTT_HOST=localhost                        # MQTT is serviced from this host
+           ;;
      mqtt)                                            # MQTT mosquitto service is preferred
-	   MESSAGE INFO "Start to search for MQTT service on local network."
-	   [ -z "$MQTT_HOST" ] && SRV=$(SEARCH::service MQTT) || SRV=$MQTT_HOST
+           MESSAGE INFO "Start to search for MQTT service on local network."
+           [ -z "$MQTT_HOST" ] && SRV=$(SEARCH::service MQTT) || SRV=$MQTT_HOST
            if [ -n "$SRV" ]
-	   then
-	       MESSAGE INFO "Found MQTT port service available on host ${SRV}."
-	       MQTT_HOST=${SRV}
-	       return 0                               # port is serviced
-	   else
-	       MQTT_HOST=localhost
-	       ADD_ITEM mosquitto                     # dflt MQTT service
-	       return $?
-	   fi
-	   ;;
+           then
+               MESSAGE INFO "Found MQTT port service available on host ${SRV}."
+               MQTT_HOST=${SRV}
+               return 0                               # port is serviced
+           else
+               MQTT_HOST=localhost
+               ADD_ITEM mosquitto                     # dflt MQTT service
+               return $?
+           fi
+           ;;
    esac
    if [ -n "$2" ] ; then TYPE=" (e.g. $2 depends on it)" ; fi
    if echo ${CONTAINERS} ${DEAMONS} | grep -q "^${ITEM}$" ; then return 0 ; fi  # already added
@@ -3588,12 +3590,16 @@ done
         echo -e "Bash script ${SCRIPT} is using log level: ${Blue}${MSG^^}${Reset}." >${VERBOSE}
 
 # collect list of containers and services to manipulate
-LOGGING NOTICE $(date "+%xT%X $(hostname) LOGging $SCRIPT")
+LOGGER NOTICE "Logging: system $(hostname), bash script$SCRIPT ${VERSION/_/ dd }"
 
 # check if first arg is defining operational modus
 while [ -n "${1}" ]
 do                                             # maintenance actions
     case "${1,,}" in
+	#*(-)noupdate*(s)|*(-)noupgrade)    # do not update/upgrade OS system
+	noupdate|--noupdate|noupgrade|--noupgrade) # do not update/upgrade OS system
+            APT_UPGRADE_CNT="0:0:0:0" ; shift
+        ;;
         purge|delete)                          # purge/delete containers and services
             T="${1,,}" ; shift
             while [ -n "${1,,}" ]
